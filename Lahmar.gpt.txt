@@ -1,1 +1,0 @@
-print("Merci bcp Lahmar.gpt !)
