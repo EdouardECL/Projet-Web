@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+
+<script src="leaflet.js"> // Bibliothèque Leaflet : http://leafletjs.com/ </script>
+
+<title>Stations Vélo'v de la Métropole de Lyon</title>
+<link rel="stylesheet" type="text/css" href="leaflet.css" />
+<link rel="stylesheet" type="text/css" href="style.css"/>
+
+<meta charset="utf-8">
+
+<h1>Stations Vélo'v de la Métropole de Lyon</h1>
+<div>
+
+<!-- Zone pour l'insertion de la carte OSM via Leaflet -->
+<div id="map"></div>
+
+<!-- Zone pour l'affichage dynamique (servira à l'étape 2 : courbes) -->
+<p id="description"></p>
+
+</div>
+
+<script>
+
+// Création de la carte, centrée sur Lyon (au lieu de la Croix-Rousse au TD3)
+var map = L.map('map').setView([45.758, 4.84], 13);   // <-- centre + zoom Lyon
+
+// Ajout d'une couche de dalles OpenStreetMap (identique au TD3)
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+     attribution: '&copy; <a href="http://osm.org/copyright">OpenStreetMap</a> contributors'
+     }).addTo(map);
+
+// Récupération des stations à la fin du chargement de la page
+window.addEventListener('load', load_data);
+
+function load_data () {
+
+  // objet pour l'envoi d'une requête Ajax (identique au TD3)
+  var xhr = new XMLHttpRequest();
+
+  xhr.onload = function() {
+    // les données renvoyées par le serveur (string) -> tableau JS
+    var data = JSON.parse(this.responseText);
+
+    // boucle sur les stations : un marqueur par station
+    for ( n = 0; n < data.length; n++ ) {
+      L.marker([data[n].lat, data[n].lon]).addTo(map)
+       .bindPopup('Station : ' + data[n].name)
+       .addEventListener('click', OnMarkerClick)
+       .idnum = data[n].id;          // on mémorise idstation pour l'étape 2
+    }
+  };
+
+  // Requête Ajax pour récupérer la liste des stations
+  xhr.open('GET', '/location', true);
+  xhr.send();
+}
+
+// Au clic sur une station (servira à l'étape 2 pour tracer les courbes)
+function OnMarkerClick (e) {
+  var idnum = e.target.idnum;
+  description.innerHTML = 'Station n° ' + idnum +
+        ' — (l\'historique des disponibilités sera affiché à l\'étape suivante)';
+}
+</script>
