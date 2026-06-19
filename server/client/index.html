@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+
+<script src="leaflet.js"> // Bibliothèque Leaflet : http://leafletjs.com/ </script>
+
+<title>Stations Vélo'v de la Métropole de Lyon</title>
+<link rel="stylesheet" type="text/css" href="leaflet.css" />
+<link rel="stylesheet" type="text/css" href="style-velov.css"/>
+
+<meta charset="utf-8">
+
+<h1>Stations Vélo'v de la Métropole de Lyon</h1>
+
+<!-- Carte -->
+<div id="map"></div>
+
+<!-- Formulaire de choix de la plage temporelle (point 3) -->
+<form id="controles" onsubmit="return false;">
+  <label><span>Début</span>
+    <input type="datetime-local" id="debut"
+           min="2025-11-18T04:00" max="2025-11-22T04:00" value="2025-11-18T04:00">
+  </label>
+  <label><span>Fin</span>
+    <input type="datetime-local" id="fin"
+           min="2025-11-18T04:00" max="2025-11-22T04:00" value="2025-11-22T04:00">
+  </label>
+  <button type="button" onclick="afficher_courbe()">Afficher la période</button>
+</form>
+
+<!-- Zone d'affichage de la courbe (point 2), modèle TD4 -->
+<div id="reponse">
+  <p></p>
+  <img alt="" src="" />
+</div>
+
+<script>
+
+// Carte centrée sur Lyon
+var map = L.map('map').setView([45.758, 4.84], 13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+     attribution: '&copy; <a href="http://osm.org/copyright">OpenStreetMap</a> contributors'
+     }).addTo(map);
+
+// Station actuellement sélectionnée (null tant qu'on n'a pas cliqué)
+var station_courante = null;
+
+window.addEventListener('load', load_data);
+
+function load_data () {
+  var xhr = new XMLHttpRequest();
+  xhr.onload = function() {
+    var data = JSON.parse(this.responseText);
+    for ( n = 0; n < data.length; n++ ) {
+      L.marker([data[n].lat, data[n].lon]).addTo(map)
+       .bindPopup('Station : ' + data[n].name)
+       .addEventListener('click', OnMarkerClick)
+       .idnum = data[n].id;
+    }
+  };
+  xhr.open('GET', '/location', true);
+  xhr.send();
+}
+
+// Au clic sur une station, on la mémorise puis on trace sa courbe
+function OnMarkerClick (e) {
+  station_courante = e.target.idnum;
+  afficher_courbe();
+}
+
+// Demande au serveur la courbe de la station courante,
+// avec la plage de dates choisie dans le formulaire (points 2 & 3)
+function afficher_courbe () {
+  if (station_courante === null) { return; }   // aucune station sélectionnée
+
+  var image   = document.querySelector('#reponse img'),
+      legende = document.querySelector('#reponse p');
+
+  var debut = document.getElementById('debut').value,
+      fin   = document.getElementById('fin').value;
+
+  var xhr = new XMLHttpRequest();
+  xhr.onload = function() {
+    if (this.status != 200) {            // gestion d'erreur (station/plage sans données)
+      image.src = "";
+      image.alt = "";
+      legende.innerHTML = "Erreur " + this.status + " : " + this.statusText;
+      return;
+    }
+    var data = JSON.parse(this.responseText);
+    image.src = data.img;
+    image.alt = data.title;
+    legende.innerHTML = data.title;
+  };
+
+  // Construction de l'URL : /historique/<id>?debut=...&fin=...
+  var url = '/historique/' + station_courante
+          + '?debut=' + encodeURIComponent(debut)
+          + '&fin='   + encodeURIComponent(fin);
+  xhr.open('GET', url, true);
+  xhr.send();
+}
+</script>

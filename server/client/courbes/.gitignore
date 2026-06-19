@@ -1,0 +1,4 @@
+# Cache des graphiques générés à l'exécution : on ignore le contenu,
+# mais on garde le dossier dans le dépôt (présence de ce .gitignore).
+*
+!.gitignore
