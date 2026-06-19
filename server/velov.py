@@ -18,7 +18,7 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
   """Classe dérivée pour traiter les requêtes entrantes du serveur"""
 
   # sous-répertoire racine des documents statiques
-  static_dir = 'client'
+  static_dir = 'Client'
 
   def __init__(self, *args, **kwargs):
     """Surcharge du constructeur pour imposer 'client' comme racine"""
