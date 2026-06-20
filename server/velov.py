@@ -6,6 +6,12 @@ velov.py — Projet C : disponibilité des stations Vélo'v
 Étape 2 : au clic sur une station -> courbe d'historique (route /historique)
 Étape 3 : choix d'une plage temporelle début/fin (paramètres debut & fin)
 
+Fonctionnalité libre (§2.1) — 3 ajouts :
+  A) Filtres de séries sur une station : vélos dispo / bornettes / électriques
+     / musculaires (paramètre 'champs' de /historique)
+  B) Comparaison de plusieurs stations sur un même graphique (route /comparaison)
+  C) Agrégation par commune : courbe MOYENNE d'une zone (route /zone)
+
 Modèle : corrigé TD4 (regularite-TER).
 """
 
@@ -15,6 +21,8 @@ from urllib.parse import urlparse, parse_qs, unquote
 import json
 import os
 import sqlite3
+import math
+import hashlib
 
 import datetime as dt
 import matplotlib
@@ -31,6 +39,24 @@ base_dir = os.path.dirname(os.path.abspath(__file__))
 BD_name = os.path.join(base_dir, "velov.db")
 CLIENT_DIR = os.path.join(base_dir, "client")
 
+# Colonnes lues dans velov-histo pour calculer toutes les métriques
+COLONNES = "horodate, bikes, stands, electricalBikes, mechanicalBikes, capacity"
+
+# Métriques disponibles : clé -> libellé affiché
+METRIQUES = {
+  'velos':       'Vélos disponibles',
+  'bornettes':   'Bornettes libres',
+  'electriques': 'Vélos électriques',
+  'musculaires': 'Vélos musculaires',
+  'remplissage': 'Taux de remplissage (%)',
+}
+
+# Couleurs associées aux métriques (pour la vue station et la zone)
+COULEURS = {
+  'velos': 'green', 'bornettes': 'royalblue', 'electriques': 'orange',
+  'musculaires': 'purple', 'remplissage': 'crimson',
+}
+
 
 class RequestHandler(http.server.SimpleHTTPRequestHandler):
   """"Classe dérivée pour traiter les requêtes entrantes du serveur"""
@@ -46,44 +72,43 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
     """Traiter les requêtes GET (surcharge la méthode héritée)"""
     self.init_params()
 
-    # /location : liste des stations et leurs coordonnées (étape 1)
-    if self.path_info[0] == "location":
+    if self.path_info[0] == "location":          # liste des stations (étape 1)
       self.send_location()
-
-    # /historique/<idstation> : courbe d'historique d'une station (étapes 2 & 3)
-    elif self.path_info[0] == "historique":
+    elif self.path_info[0] == "communes":        # liste des communes (zone)
+      self.send_communes()
+    elif self.path_info[0] == "historique":      # 1 station, séries au choix (étapes 2,3 + A)
       self.send_historique()
-
-    # sinon : fichiers statiques du dossier client
-    else:
+    elif self.path_info[0] == "comparaison":     # plusieurs stations superposées (B)
+      self.send_comparaison()
+    elif self.path_info[0] == "zone":            # moyenne d'une commune (C)
+      self.send_zone()
+    else:                                        # fichiers statiques du dossier client
       super().do_GET()
 
+  # --- Routes "données" -------------------------------------------------------
+
   def send_location(self):
-    """Réponse JSON : liste de toutes les stations Vélo'v et leurs coordonnées"""
+    """Réponse JSON : liste des stations (id, nom, coordonnées, commune)"""
     c = conn.cursor()
-    c.execute("SELECT idstation, nom, lat, lon FROM 'velov-stations'")
-    r = c.fetchall()
-    data = [{'id': idstation, 'name': nom, 'lat': lat, 'lon': lon}
-            for (idstation, nom, lat, lon) in r]
-    body = json.dumps(data)
-    self.send(body, [('Content-Type', 'application/json')])
+    c.execute("SELECT idstation, nom, lat, lon, commune FROM 'velov-stations'")
+    data = [{'id': i, 'name': nom, 'lat': lat, 'lon': lon, 'commune': com}
+            for (i, nom, lat, lon, com) in c.fetchall()]
+    self.send(json.dumps(data), [('Content-Type', 'application/json')])
+
+  def send_communes(self):
+    """Réponse JSON : liste triée des communes (pour le menu de la zone)"""
+    c = conn.cursor()
+    c.execute("SELECT DISTINCT commune FROM 'velov-stations' "
+              "WHERE commune IS NOT NULL AND commune != '' ORDER BY commune")
+    self.send(json.dumps([r[0] for r in c.fetchall()]),
+              [('Content-Type', 'application/json')])
 
   def send_historique(self):
-    """Réponse JSON donnant le titre et l'URL de la courbe d'historique
-       des disponibilités d'une station, sur une plage de dates optionnelle."""
-
+    """1 station : trace les séries demandées (paramètre 'champs')."""
+    idstation = self.lire_id_station()
+    if idstation is None:
+      return
     c = conn.cursor()
-
-    # 1) Récupération et validation de l'identifiant de station
-    if len(self.path_info) <= 1 or self.path_info[1] == '':
-      self.send_error(400, "Identifiant de station manquant")
-      return
-    try:
-      idstation = int(self.path_info[1])
-    except ValueError:
-      self.send_error(400, "Identifiant de station invalide")
-      return
-
     c.execute("SELECT nom FROM 'velov-stations' WHERE idstation=?", (idstation,))
     row = c.fetchone()
     if row is None:
@@ -91,85 +116,191 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
       return
     nom_station = row[0]
 
-    # 2) Récupération de la plage temporelle (point 3) : paramètres optionnels
-    debut = self.parse_date(self.params.get('debut', [''])[0])
-    fin   = self.parse_date(self.params.get('fin',   [''])[0])
+    debut, fin, deb_raw, fin_raw = self.plage()
 
-    # 3) Gestion du cache : un fichier PNG par (station, début, fin)
-    deb_txt = debut.strftime('%Y%m%d%H%M') if debut else 'min'
-    fin_txt = fin.strftime('%Y%m%d%H%M')   if fin   else 'max'
-    URL_graphique = f'/courbes/historique_{idstation}_{deb_txt}_{fin_txt}.png'
-    fichier = os.path.join(self.static_dir, URL_graphique.lstrip('/'))
+    # séries demandées : pour une station, on reste sur les métriques "en nombre"
+    demande = self.params.get('champs', ['velos,bornettes'])[0].split(',')
+    cles = [k for k in demande if k in METRIQUES and k != 'remplissage']
+    if not cles:
+      cles = ['velos', 'bornettes']
 
-    if not os.path.exists(fichier):     # pas en cache -> on génère la courbe
-      nb = self.creer_graphique(idstation, nom_station, debut, fin, fichier)
-      if nb == 0:                       # aucune donnée dans la plage demandée
+    cle = f"hist|{idstation}|{deb_raw}|{fin_raw}|{','.join(sorted(cles))}"
+    url, fichier = self.cache(cle)
+    if not os.path.exists(fichier):
+      x, series = self.lire_station(idstation, debut, fin, cles)
+      if not x:
         self.send_error(404, "Aucune donnée pour cette station sur cette plage")
         return
+      courbes = [{'x': x, 'y': series[k], 'label': METRIQUES[k], 'color': COULEURS[k]}
+                 for k in cles]
+      self.figure(courbes, f"Disponibilités — {nom_station} (n°{idstation})", "Nombre", fichier)
 
-    # 4) Réponse JSON (même format que /ponctualite du TD4)
-    body = json.dumps({'title': f"Station {nom_station} (n°{idstation})",
-                       'img': URL_graphique})
-    self.send(body, [('Content-Type', 'application/json')])
+    self.send(json.dumps({'title': f"Station {nom_station} (n°{idstation})", 'img': url}),
+              [('Content-Type', 'application/json')])
 
-  def creer_graphique(self, idstation, nom_station, debut, fin, nom_fichier):
-    """Génère la courbe vélos/bornettes disponibles et l'enregistre (cache).
-       Retourne le nombre de points tracés (0 si aucune donnée)."""
+  def send_comparaison(self):
+    """Plusieurs stations sur un même graphique (1 métrique au choix)."""
+    ids = [int(s) for s in self.params.get('stations', [''])[0].split(',') if s.strip().isdigit()]
+    if not ids:
+      self.send_error(400, "Aucune station à comparer")
+      return
+    champ = self.metrique()
+    debut, fin, deb_raw, fin_raw = self.plage()
 
+    cle = f"comp|{'-'.join(map(str, sorted(set(ids))))}|{champ}|{deb_raw}|{fin_raw}"
+    url, fichier = self.cache(cle)
+    if not os.path.exists(fichier):
+      c = conn.cursor()
+      courbes = []
+      for idstation in ids:
+        c.execute("SELECT nom FROM 'velov-stations' WHERE idstation=?", (idstation,))
+        row = c.fetchone()
+        if row is None:
+          continue
+        x, series = self.lire_station(idstation, debut, fin, [champ])
+        if x:
+          courbes.append({'x': x, 'y': series[champ], 'label': f"{row[0]} (n°{idstation})"})
+      if not courbes:
+        self.send_error(404, "Aucune donnée pour les stations / la plage demandées")
+        return
+      self.figure(courbes, f"Comparaison — {METRIQUES[champ]}", METRIQUES[champ], fichier)
+
+    self.send(json.dumps({'title': f"Comparaison de {len(ids)} stations — {METRIQUES[champ]}",
+                          'img': url}), [('Content-Type', 'application/json')])
+
+  def send_zone(self):
+    """Courbe MOYENNE de toutes les stations d'une commune (agrégation horaire)."""
+    commune = self.params.get('commune', [''])[0]
+    if not commune:
+      self.send_error(400, "Commune manquante")
+      return
     c = conn.cursor()
-    c.execute("SELECT horodate, bikes, stands FROM 'velov-histo' "
-              "WHERE number=? ORDER BY horodate", (idstation,))
-    r = c.fetchall()
+    c.execute("SELECT COUNT(*) FROM 'velov-stations' WHERE commune=?", (commune,))
+    nb = c.fetchone()[0]
+    if nb == 0:
+      self.send_error(404, f"Commune inconnue : {commune}")
+      return
+    champ = self.metrique()
+    debut, fin, deb_raw, fin_raw = self.plage()
 
-    # Construction des séries temporelles, avec filtrage sur la plage [debut, fin]
-    x, y_velos, y_bornettes = [], [], []
-    for (horodate, bikes, stands) in r:
+    cle = f"zone|{commune}|{champ}|{deb_raw}|{fin_raw}"
+    url, fichier = self.cache(cle)
+    if not os.path.exists(fichier):
+      # toutes les valeurs des stations de la commune, regroupées par heure
+      c.execute(f"SELECT {COLONNES} FROM 'velov-histo' WHERE number IN "
+                f"(SELECT idstation FROM 'velov-stations' WHERE commune=?) ORDER BY horodate",
+                (commune,))
+      seaux = {}   # heure -> [somme, nombre]
+      for (horodate, bikes, stands, elec, meca, capacity) in c.fetchall():
+        if horodate is None:
+          continue
+        t = dt.datetime.fromisoformat(horodate).replace(tzinfo=None)
+        if (debut and t < debut) or (fin and t > fin):
+          continue
+        v = self.valeur(champ, bikes, stands, elec, meca, capacity)
+        if v is None or math.isnan(v):
+          continue
+        h = t.replace(minute=0, second=0, microsecond=0)
+        s = seaux.setdefault(h, [0.0, 0])
+        s[0] += v
+        s[1] += 1
+      if not seaux:
+        self.send_error(404, "Aucune donnée pour cette zone / cette plage")
+        return
+      x = sorted(seaux)
+      y = [seaux[h][0] / seaux[h][1] for h in x]
+      self.figure([{'x': x, 'y': y, 'label': f"Moyenne ({nb} stations)", 'color': COULEURS[champ]}],
+                  f"{commune} — moyenne : {METRIQUES[champ]}", METRIQUES[champ], fichier)
+
+    self.send(json.dumps({'title': f"{commune} — moyenne {METRIQUES[champ]} ({nb} stations)",
+                          'img': url}), [('Content-Type', 'application/json')])
+
+  # --- Outils communs ---------------------------------------------------------
+
+  def lire_id_station(self):
+    """Extrait et valide l'identifiant de station du chemin /historique/<id>."""
+    if len(self.path_info) <= 1 or self.path_info[1] == '':
+      self.send_error(400, "Identifiant de station manquant")
+      return None
+    try:
+      return int(self.path_info[1])
+    except ValueError:
+      self.send_error(400, "Identifiant de station invalide")
+      return None
+
+  def lire_station(self, idstation, debut, fin, cles):
+    """Lit l'historique d'une station et construit les séries demandées.
+       Retourne (x, {cle: [valeurs]}) filtré sur la plage [debut, fin]."""
+    c = conn.cursor()
+    c.execute(f"SELECT {COLONNES} FROM 'velov-histo' WHERE number=? ORDER BY horodate",
+              (idstation,))
+    x = []
+    series = {k: [] for k in cles}
+    for (horodate, bikes, stands, elec, meca, capacity) in c.fetchall():
       if horodate is None:
         continue
-      t = dt.datetime.fromisoformat(horodate).replace(tzinfo=None)  # ISO 8601 -> datetime
-      if debut and t < debut:
-        continue
-      if fin and t > fin:
+      t = dt.datetime.fromisoformat(horodate).replace(tzinfo=None)
+      if (debut and t < debut) or (fin and t > fin):
         continue
       x.append(t)
-      y_velos.append(bikes)
-      y_bornettes.append(stands)
+      for k in cles:
+        series[k].append(self.valeur(k, bikes, stands, elec, meca, capacity))
+    return x, series
 
-    if len(x) == 0:
-      return 0
+  @staticmethod
+  def valeur(cle, bikes, stands, elec, meca, capacity):
+    """Valeur d'une métrique pour une ligne d'historique (NaN si non calculable)."""
+    if cle == 'velos':       return bikes
+    if cle == 'bornettes':   return stands
+    if cle == 'electriques': return elec
+    if cle == 'musculaires': return meca
+    if cle == 'remplissage': return 100.0 * bikes / capacity if capacity else float('nan')
+    return float('nan')
 
-    # Tracé
-    plt.figure(figsize=(12, 6))
-    plt.grid(which='major', color='#cccccc', linestyle='-')
-    ax = plt.subplot(111)
-    ax.xaxis.set_major_locator(pltd.AutoDateLocator())
-    ax.xaxis.set_major_formatter(pltd.DateFormatter('%d/%m %Hh'))
+  def metrique(self):
+    """Métrique demandée (paramètre 'champ'), 'velos' par défaut."""
+    champ = self.params.get('champ', ['velos'])[0]
+    return champ if champ in METRIQUES else 'velos'
 
-    plt.plot(x, y_velos,     linewidth=1.2, color='green',     label='Vélos disponibles')
-    plt.plot(x, y_bornettes, linewidth=1.2, color='royalblue', label='Bornettes libres')
-
-    plt.legend(loc='upper right')
-    plt.title(f"Disponibilités — {nom_station} (n°{idstation})", fontsize=14)
-    plt.ylabel("Nombre")
-    plt.xlabel("Date et heure")
-    plt.gcf().autofmt_xdate()           # rotation automatique des dates
-
-    # Enregistrement dans le cache (création du dossier courbes/ si besoin)
-    os.makedirs(os.path.dirname(nom_fichier), exist_ok=True)
-    plt.savefig(nom_fichier)
-    plt.close()
-    return len(x)
+  def plage(self):
+    """Plage temporelle : (debut, fin, debut_brut, fin_brut)."""
+    deb_raw = self.params.get('debut', [''])[0]
+    fin_raw = self.params.get('fin', [''])[0]
+    return self.parse_date(deb_raw), self.parse_date(fin_raw), deb_raw, fin_raw
 
   @staticmethod
   def parse_date(s):
-    """Convertit une chaîne 'datetime-local' (ex: 2025-11-19T08:00) en datetime.
-       Retourne None si la chaîne est vide ou invalide."""
+    """Convertit 'datetime-local' (ex: 2025-11-19T08:00) en datetime, None si invalide."""
     if not s:
       return None
     try:
       return dt.datetime.fromisoformat(s)
     except ValueError:
       return None
+
+  def cache(self, cle_unique):
+    """À partir d'une clé de paramètres, renvoie (url, chemin_fichier) du graphique."""
+    nom = hashlib.md5(cle_unique.encode('utf-8')).hexdigest()[:16]
+    url = f'/courbes/graphe_{nom}.png'
+    return url, os.path.join(self.static_dir, url.lstrip('/'))
+
+  def figure(self, courbes, titre, ylabel, nom_fichier):
+    """Trace une ou plusieurs courbes et enregistre le PNG (cache)."""
+    plt.figure(figsize=(12, 6))
+    plt.grid(which='major', color='#cccccc', linestyle='-')
+    ax = plt.subplot(111)
+    ax.xaxis.set_major_locator(pltd.AutoDateLocator())
+    ax.xaxis.set_major_formatter(pltd.DateFormatter('%d/%m %Hh'))
+    for cb in courbes:
+      plt.plot(cb['x'], cb['y'], linewidth=1.2, label=cb['label'], color=cb.get('color'))
+    plt.legend(loc='upper right')
+    plt.title(titre, fontsize=14)
+    plt.ylabel(ylabel)
+    plt.xlabel("Date et heure")
+    plt.gcf().autofmt_xdate()
+    os.makedirs(os.path.dirname(nom_fichier), exist_ok=True)
+    plt.savefig(nom_fichier)
+    plt.close()
 
   def send(self, body, headers=[]):
     """Envoyer la réponse au client avec le corps et les en-têtes fournis"""

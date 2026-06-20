@@ -13,20 +13,66 @@
 <!-- Carte -->
 <div id="map"></div>
 
-<!-- Formulaire de choix de la plage temporelle (point 3) -->
-<form id="controles" onsubmit="return false;">
-  <label><span>Début</span>
-    <input type="datetime-local" id="debut"
-           min="2025-11-18T04:00" max="2025-11-22T04:00" value="2025-11-18T04:00">
-  </label>
-  <label><span>Fin</span>
-    <input type="datetime-local" id="fin"
-           min="2025-11-18T04:00" max="2025-11-22T04:00" value="2025-11-22T04:00">
-  </label>
-  <button type="button" onclick="afficher_courbe()">Afficher la période</button>
-</form>
+<div id="panneau">
 
-<!-- Zone d'affichage de la courbe (point 2), modèle TD4 -->
+  <!-- Plage temporelle commune à toutes les vues (point 3) -->
+  <fieldset>
+    <legend>Plage temporelle</legend>
+    <label><span>Début</span>
+      <input type="datetime-local" id="debut"
+             min="2025-11-18T04:00" max="2025-11-22T04:00" value="2025-11-18T04:00"></label>
+    <label><span>Fin</span>
+      <input type="datetime-local" id="fin"
+             min="2025-11-18T04:00" max="2025-11-22T04:00" value="2025-11-22T04:00"></label>
+  </fieldset>
+
+  <!-- Fonctionnalité A : une station + filtres de séries -->
+  <fieldset>
+    <legend>Station (clic sur la carte)</legend>
+    <label><input type="checkbox" class="champ" value="velos" checked> Vélos disponibles</label>
+    <label><input type="checkbox" class="champ" value="bornettes" checked> Bornettes libres</label>
+    <label><input type="checkbox" class="champ" value="electriques"> Vélos électriques</label>
+    <label><input type="checkbox" class="champ" value="musculaires"> Vélos musculaires</label>
+    <button type="button" onclick="afficher_station()">Actualiser la station</button>
+  </fieldset>
+
+  <!-- Fonctionnalité B : comparaison de plusieurs stations -->
+  <fieldset>
+    <legend>Comparaison de stations</legend>
+    <label><input type="checkbox" id="mode_comp">
+           Mode comparaison (cliquer plusieurs stations)</label>
+    <label><span>Métrique</span>
+      <select id="metrique_comp">
+        <option value="velos">Vélos disponibles</option>
+        <option value="bornettes">Bornettes libres</option>
+        <option value="electriques">Vélos électriques</option>
+        <option value="musculaires">Vélos musculaires</option>
+        <option value="remplissage">Taux de remplissage (%)</option>
+      </select></label>
+    <p>Sélection : <span id="liste_comp">aucune</span></p>
+    <button type="button" onclick="lancer_comparaison()">Comparer</button>
+    <button type="button" onclick="vider_comparaison()">Vider</button>
+  </fieldset>
+
+  <!-- Fonctionnalité C : agrégation par commune -->
+  <fieldset>
+    <legend>Zone (moyenne d'une commune)</legend>
+    <label><span>Commune</span>
+      <select id="commune"><option value="">— choisir —</option></select></label>
+    <label><span>Métrique</span>
+      <select id="metrique_zone">
+        <option value="velos">Vélos disponibles</option>
+        <option value="bornettes">Bornettes libres</option>
+        <option value="electriques">Vélos électriques</option>
+        <option value="musculaires">Vélos musculaires</option>
+        <option value="remplissage">Taux de remplissage (%)</option>
+      </select></label>
+    <button type="button" onclick="afficher_zone()">Afficher la moyenne</button>
+  </fieldset>
+
+</div>
+
+<!-- Zone d'affichage de la courbe (modèle TD4) -->
 <div id="reponse">
   <p></p>
   <img alt="" src="" />
@@ -40,62 +86,137 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
      attribution: '&copy; <a href="http://osm.org/copyright">OpenStreetMap</a> contributors'
      }).addTo(map);
 
-// Station actuellement sélectionnée (null tant qu'on n'a pas cliqué)
-var station_courante = null;
+// Icône des marqueurs définie explicitement (sinon, selon le navigateur,
+// Leaflet ne trouve pas les images et les marqueurs sont invisibles)
+var iconeVelov = L.icon({
+  iconUrl:       'images/marker-icon.png',
+  iconRetinaUrl: 'images/marker-icon-2x.png',
+  shadowUrl:     'images/marker-shadow.png',
+  iconSize:    [25, 41],
+  iconAnchor:  [12, 41],
+  popupAnchor: [1, -34],
+  shadowSize:  [41, 41]
+});
 
-window.addEventListener('load', load_data);
+// État courant
+var station_courante = null;     // station sélectionnée (vue simple)
+var stations_comp = [];          // [{id, name}] sélectionnées pour la comparaison
 
+window.addEventListener('load', function () {
+  document.getElementById('mode_comp').checked = false;   // état propre au chargement
+  load_data();
+  load_communes();
+});
+
+// Récupération des stations -> marqueurs
 function load_data () {
   var xhr = new XMLHttpRequest();
-  xhr.onload = function() {
+  xhr.onload = function () {
     var data = JSON.parse(this.responseText);
-    for ( n = 0; n < data.length; n++ ) {
-      L.marker([data[n].lat, data[n].lon]).addTo(map)
-       .bindPopup('Station : ' + data[n].name)
-       .addEventListener('click', OnMarkerClick)
-       .idnum = data[n].id;
+    for ( var n = 0; n < data.length; n++ ) {
+      var m = L.marker([data[n].lat, data[n].lon], {icon: iconeVelov}).addTo(map)
+               .bindPopup('Station : ' + data[n].name)
+               .addEventListener('click', OnMarkerClick);
+      m.idnum = data[n].id;        // propriétés personnalisées du marqueur
+      m.nom   = data[n].name;
     }
   };
   xhr.open('GET', '/location', true);
   xhr.send();
 }
 
-// Au clic sur une station, on la mémorise puis on trace sa courbe
-function OnMarkerClick (e) {
-  station_courante = e.target.idnum;
-  afficher_courbe();
+// Récupération des communes -> menu déroulant de la zone
+function load_communes () {
+  var xhr = new XMLHttpRequest();
+  xhr.onload = function () {
+    var data = JSON.parse(this.responseText);
+    var sel = document.getElementById('commune');
+    for ( var i = 0; i < data.length; i++ ) {
+      var o = document.createElement('option');
+      o.value = data[i]; o.text = data[i];
+      sel.add(o);
+    }
+  };
+  xhr.open('GET', '/communes', true);
+  xhr.send();
 }
 
-// Demande au serveur la courbe de la station courante,
-// avec la plage de dates choisie dans le formulaire (points 2 & 3)
-function afficher_courbe () {
-  if (station_courante === null) { return; }   // aucune station sélectionnée
+// Clic sur une station : soit on l'ajoute à la comparaison, soit on l'affiche seule
+function OnMarkerClick (e) {
+  // on lit l'état de la case AU MOMENT du clic (pas de variable désynchronisée)
+  if (document.getElementById('mode_comp').checked) {
+    ajouter_comparaison(e.target.idnum, e.target.nom);
+  } else {
+    station_courante = e.target.idnum;
+    afficher_station();
+  }
+}
 
+// --- Fonction générique d'affichage d'une image renvoyée par le serveur ---
+function afficher_image (url) {
   var image   = document.querySelector('#reponse img'),
       legende = document.querySelector('#reponse p');
-
-  var debut = document.getElementById('debut').value,
-      fin   = document.getElementById('fin').value;
-
   var xhr = new XMLHttpRequest();
-  xhr.onload = function() {
-    if (this.status != 200) {            // gestion d'erreur (station/plage sans données)
-      image.src = "";
-      image.alt = "";
+  xhr.onload = function () {
+    if (this.status != 200) {
+      image.src = ""; image.alt = "";
       legende.innerHTML = "Erreur " + this.status + " : " + this.statusText;
       return;
     }
     var data = JSON.parse(this.responseText);
-    image.src = data.img;
-    image.alt = data.title;
-    legende.innerHTML = data.title;
+    image.src = data.img; image.alt = data.title; legende.innerHTML = data.title;
+    document.getElementById('reponse').scrollIntoView({behavior: 'smooth'});
   };
-
-  // Construction de l'URL : /historique/<id>?debut=...&fin=...
-  var url = '/historique/' + station_courante
-          + '?debut=' + encodeURIComponent(debut)
-          + '&fin='   + encodeURIComponent(fin);
   xhr.open('GET', url, true);
   xhr.send();
+}
+
+// Paramètres de plage temporelle communs
+function plage () {
+  return 'debut=' + encodeURIComponent(document.getElementById('debut').value)
+       + '&fin='  + encodeURIComponent(document.getElementById('fin').value);
+}
+
+// A) Une station avec les séries cochées
+function afficher_station () {
+  if (station_courante === null) { return; }
+  var champs = [];
+  var cases = document.querySelectorAll('.champ:checked');
+  for ( var i = 0; i < cases.length; i++ ) { champs.push(cases[i].value); }
+  if (champs.length === 0) { champs = ['velos', 'bornettes']; }
+  afficher_image('/historique/' + station_courante + '?' + plage()
+                 + '&champs=' + champs.join(','));
+}
+
+// B) Comparaison
+function ajouter_comparaison (id, nom) {
+  for ( var i = 0; i < stations_comp.length; i++ ) {
+    if (stations_comp[i].id === id) { return; }   // déjà présente
+  }
+  stations_comp.push({id: id, name: nom});
+  maj_liste_comp();
+}
+function vider_comparaison () { stations_comp = []; maj_liste_comp(); }
+function maj_liste_comp () {
+  var noms = [];
+  for ( var i = 0; i < stations_comp.length; i++ ) { noms.push(stations_comp[i].name); }
+  document.getElementById('liste_comp').innerHTML =
+      stations_comp.length ? noms.join(', ') : 'aucune';
+}
+function lancer_comparaison () {
+  if (stations_comp.length === 0) { return; }
+  var ids = [];
+  for ( var i = 0; i < stations_comp.length; i++ ) { ids.push(stations_comp[i].id); }
+  var champ = document.getElementById('metrique_comp').value;
+  afficher_image('/comparaison?stations=' + ids.join(',') + '&champ=' + champ + '&' + plage());
+}
+
+// C) Moyenne d'une commune
+function afficher_zone () {
+  var commune = document.getElementById('commune').value;
+  if (!commune) { return; }
+  var champ = document.getElementById('metrique_zone').value;
+  afficher_image('/zone?commune=' + encodeURIComponent(commune)
+                 + '&champ=' + champ + '&' + plage());
 }
 </script>

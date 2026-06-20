@@ -4,36 +4,49 @@ body {
   background-size: 100%;
   background-repeat: no-repeat;
   color: white;
-  height: 100vh;
+  font-family: Trebuchet MS, sans-serif;
 }
 
 /* bandeau de titre */
 h1 {
   color: white;
-  border: none;
-  box-shadow: none;
   background-color: rgba(255,255,255,0.3);
   border-top: 3px solid rgba(255,255,255,0.6);
   border-bottom: 3px solid rgba(255,255,255,0.6);
-  margin-top: 1.33em;
-  margin-bottom: 1.33em;
+  margin: 1.33em 0;
   text-shadow: 3px 3px 3px black;
   padding: 0.5em;
 }
 
-/* polices de caractères */
-body { font-family: Trebuchet MS, sans-serif; }
-
-/* formulaire de choix de la plage temporelle */
-#controles {
-  margin: 10px 0;
-  padding: 10px;
-  background-color: rgba(255,255,255,0.15);
-  border-radius: 6px;
+/* carte : pleine largeur */
+#map {
+  height: 450px;
+  width: 100%;
+  margin-bottom: 12px;
 }
-#controles label { display: inline-block; margin-right: 1.5em; }
-#controles span { display: inline-block; width: 4em; }
-#controles button {
+
+/* panneau de contrôle : blocs côte à côte */
+#panneau {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+#panneau fieldset {
+  border: 1px solid rgba(255,255,255,0.5);
+  border-radius: 6px;
+  background-color: rgba(255,255,255,0.12);
+  padding: 10px 14px;
+  flex: 1 1 220px;
+}
+#panneau legend { font-weight: bold; padding: 0 6px; }
+#panneau label { display: block; margin: 4px 0; }
+#panneau label span { display: inline-block; width: 5em; }
+
+/* boutons */
+#panneau button {
+  margin-top: 8px;
+  margin-right: 6px;
   padding: 6px 14px;
   cursor: pointer;
   border: none;
@@ -42,22 +55,16 @@ body { font-family: Trebuchet MS, sans-serif; }
   color: white;
   font-weight: bold;
 }
-#controles button:hover { background-color: #1b5e20; }
+#panneau button:hover { background-color: #1b5e20; }
 
-/* paramètres d'affichage du graphique */
+#liste_comp { font-style: italic; }
+
+/* affichage du graphique */
 #reponse img {
   display: block;
-  margin-left: auto;
-  margin-right: auto;
-  width: 70%;
+  margin: 0 auto;
+  width: 80%;
   background: white;
   border-radius: 6px;
 }
 #reponse p { text-align: center; font-size: 1.1em; }
-
-/* Height et width sont indispensables pour l'affichage de la carte */
-#map {
-  height: 450px;
-  width: 100%;
-  margin-bottom: 10px;
-}
